@@ -74,10 +74,10 @@
 <script>
 (function() {
   var SESSION_KEY  = '__centro_auth';
+  var FB_READY_KEY = '__fb_ready';
   var CORRECT_USER = 'admin';
   var CORRECT_PASS = '2626edgardo';
 
-  // ── Firebase ─────────────────────────────────────────────────
   var fbApp = firebase.initializeApp({
     apiKey: "AIzaSyAlhyYcbT60oyONEj88mYWU1hAdXiJp5pg",
     authDomain: "personal01-3b075.firebaseapp.com",
@@ -94,7 +94,7 @@
   var _remove = Storage.prototype.removeItem;
   var _clear  = Storage.prototype.clear;
   var debounce = null;
-  var applying = false; // evita loop al aplicar datos de Firestore
+  var applying = false;
 
   function pushToFirestore() {
     if (applying) return;
@@ -122,26 +122,10 @@
     if (this === localStorage) pushToFirestore();
   };
 
-  // ── Escuchar cambios en Firestore en tiempo real ──────────────
-  function startRealtimeSync() {
-    DOC_REF.onSnapshot(function(doc) {
-      if (!doc.exists) return;
-      applying = true;
-      var data = doc.data();
-      Object.keys(data).forEach(function(k) {
-        if (localStorage.getItem(k) !== data[k]) {
-          _set.call(localStorage, k, data[k]);
-        }
-      });
-      applying = false;
-      // Avisar a la app que los datos cambiaron
-      window.dispatchEvent(new Event('storage'));
-    }, function(e) { console.warn('[fb] snapshot error', e); });
-  }
-
-  // ── Cargar datos iniciales y mostrar dashboard ────────────────
-  function loadAndUnlock() {
-    var overlay = document.getElementById('__login_overlay');
+  // ── Actualizar localStorage desde Firestore y recargar ────────
+  // La app lee localStorage al arrancar, así que cargamos datos
+  // ANTES de que la app inicie, luego recargamos la página.
+  function fetchAndReload() {
     var btn = document.getElementById('__login_btn');
     if (btn) btn.textContent = 'Cargando...';
 
@@ -151,14 +135,28 @@
         var data = doc.data();
         Object.keys(data).forEach(function(k) { _set.call(localStorage, k, data[k]); });
         applying = false;
-        window.dispatchEvent(new Event('storage'));
       }
-      if (overlay) overlay.style.display = 'none';
-      startRealtimeSync();
+      // Marcar que ya tenemos datos frescos y recargar
+      sessionStorage.setItem(FB_READY_KEY, '1');
+      window.location.reload();
     }).catch(function(e) {
       console.warn('[fb] read error', e);
-      if (overlay) overlay.style.display = 'none';
-      startRealtimeSync();
+      // Si falla Firebase, igual abrimos con datos locales
+      sessionStorage.setItem(FB_READY_KEY, '1');
+      document.getElementById('__login_overlay').style.display = 'none';
+      startPushSync();
+    });
+  }
+
+  // ── Solo push (sin reload), para cuando ya arrancó la app ─────
+  function startPushSync() {
+    // Los writes al localStorage ya van a Firestore por el interceptor
+    // Además recargamos si la pestaña vuelve al foco (para recibir cambios remotos)
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState === 'visible') {
+        sessionStorage.removeItem(FB_READY_KEY);
+        window.location.reload();
+      }
     });
   }
 
@@ -168,7 +166,7 @@
     var p = document.getElementById('__login_pass').value;
     if (u === CORRECT_USER && p === CORRECT_PASS) {
       sessionStorage.setItem(SESSION_KEY, '1');
-      loadAndUnlock();
+      fetchAndReload();
     } else {
       document.getElementById('__login_error').style.display = 'block';
     }
@@ -181,9 +179,16 @@
     if (e.key === 'Enter') tryLogin();
   });
 
-  // Si ya hay sesión activa, cargar directo
+  // ── Al cargar: ¿ya tenemos datos frescos de Firestore? ───────
   if (sessionStorage.getItem(SESSION_KEY) === '1') {
-    loadAndUnlock();
+    if (sessionStorage.getItem(FB_READY_KEY) === '1') {
+      // Datos ya están en localStorage, mostrar app y activar push
+      document.getElementById('__login_overlay').style.display = 'none';
+      startPushSync();
+    } else {
+      // Sesión activa pero datos no frescos → ir a buscarlos
+      fetchAndReload();
+    }
   }
 })();
 </script>
