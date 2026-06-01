@@ -73,74 +73,92 @@
 
 <script>
 (function() {
-  // ── Firebase config ──────────────────────────────────────────
-  var FB_CONFIG = {
+  var SESSION_KEY  = '__centro_auth';
+  var CORRECT_USER = 'admin';
+  var CORRECT_PASS = '2626edgardo';
+
+  // ── Firebase ─────────────────────────────────────────────────
+  var fbApp = firebase.initializeApp({
     apiKey: "AIzaSyAlhyYcbT60oyONEj88mYWU1hAdXiJp5pg",
     authDomain: "personal01-3b075.firebaseapp.com",
     projectId: "personal01-3b075",
     storageBucket: "personal01-3b075.firebasestorage.app",
     messagingSenderId: "345233610086",
     appId: "1:345233610086:web:9bc88c381c162e883964a7"
-  };
+  });
+  var db      = firebase.firestore(fbApp);
+  var DOC_REF = db.collection('dashboard').doc('data');
 
-  var SESSION_KEY   = '__centro_auth';
-  var CORRECT_USER  = 'admin';
-  var CORRECT_PASS  = '2626edgardo';
-  var fbApp, db, DOC_REF;
-  var syncDebounce  = null;
+  // ── Interceptar localStorage → push a Firestore ──────────────
+  var _set    = Storage.prototype.setItem;
+  var _remove = Storage.prototype.removeItem;
+  var _clear  = Storage.prototype.clear;
+  var debounce = null;
+  var applying = false; // evita loop al aplicar datos de Firestore
 
-  // ── Inicializar Firebase ─────────────────────────────────────
-  fbApp  = firebase.initializeApp(FB_CONFIG);
-  db     = firebase.firestore(fbApp);
-  DOC_REF = db.collection('dashboard').doc('data');
-
-  // ── Guardar TODO localStorage en Firestore (debounced 800ms) ─
   function pushToFirestore() {
-    clearTimeout(syncDebounce);
-    syncDebounce = setTimeout(function() {
-      var snapshot = {};
+    if (applying) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(function() {
+      var snap = {};
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && !k.startsWith('__')) snapshot[k] = localStorage.getItem(k);
+        if (k && !k.startsWith('__')) snap[k] = localStorage.getItem(k);
       }
-      DOC_REF.set(snapshot).catch(function(e) { console.warn('[firebase] write error', e); });
+      DOC_REF.set(snap).catch(function(e) { console.warn('[fb] write', e); });
     }, 800);
   }
 
-  // ── Interceptar localStorage para auto-sync ──────────────────
-  var _origSet    = Storage.prototype.setItem;
-  var _origRemove = Storage.prototype.removeItem;
-  var _origClear  = Storage.prototype.clear;
-
   Storage.prototype.setItem = function(k, v) {
-    _origSet.call(this, k, v);
+    _set.call(this, k, v);
     if (this === localStorage) pushToFirestore();
   };
   Storage.prototype.removeItem = function(k) {
-    _origRemove.call(this, k);
+    _remove.call(this, k);
     if (this === localStorage) pushToFirestore();
   };
   Storage.prototype.clear = function() {
-    _origClear.call(this);
+    _clear.call(this);
     if (this === localStorage) pushToFirestore();
   };
 
-  // ── Cargar datos desde Firestore y luego mostrar el dashboard ─
+  // ── Escuchar cambios en Firestore en tiempo real ──────────────
+  function startRealtimeSync() {
+    DOC_REF.onSnapshot(function(doc) {
+      if (!doc.exists) return;
+      applying = true;
+      var data = doc.data();
+      Object.keys(data).forEach(function(k) {
+        if (localStorage.getItem(k) !== data[k]) {
+          _set.call(localStorage, k, data[k]);
+        }
+      });
+      applying = false;
+      // Avisar a la app que los datos cambiaron
+      window.dispatchEvent(new Event('storage'));
+    }, function(e) { console.warn('[fb] snapshot error', e); });
+  }
+
+  // ── Cargar datos iniciales y mostrar dashboard ────────────────
   function loadAndUnlock() {
     var overlay = document.getElementById('__login_overlay');
-    overlay.querySelector('button').textContent = 'Cargando datos...';
+    var btn = document.getElementById('__login_btn');
+    if (btn) btn.textContent = 'Cargando...';
 
     DOC_REF.get().then(function(doc) {
       if (doc.exists) {
+        applying = true;
         var data = doc.data();
-        Object.keys(data).forEach(function(k) {
-          _origSet.call(localStorage, k, data[k]);
-        });
+        Object.keys(data).forEach(function(k) { _set.call(localStorage, k, data[k]); });
+        applying = false;
+        window.dispatchEvent(new Event('storage'));
       }
-      overlay.style.display = 'none';
+      if (overlay) overlay.style.display = 'none';
+      startRealtimeSync();
     }).catch(function(e) {
-      console.warn('[firebase] read error', e);
-      overlay.style.display = 'none'; // igual abre, con datos locales
+      console.warn('[fb] read error', e);
+      if (overlay) overlay.style.display = 'none';
+      startRealtimeSync();
     });
   }
 
@@ -156,12 +174,14 @@
     }
   }
 
-  document.getElementById('__login_btn').addEventListener('click', tryLogin);
-  document.getElementById('__login_pass').addEventListener('keydown', function(e) {
+  var loginBtn  = document.getElementById('__login_btn');
+  var loginPass = document.getElementById('__login_pass');
+  if (loginBtn)  loginBtn.addEventListener('click', tryLogin);
+  if (loginPass) loginPass.addEventListener('keydown', function(e) {
     if (e.key === 'Enter') tryLogin();
   });
 
-  // Si la sesión ya existe, cargar directo desde Firestore
+  // Si ya hay sesión activa, cargar directo
   if (sessionStorage.getItem(SESSION_KEY) === '1') {
     loadAndUnlock();
   }
